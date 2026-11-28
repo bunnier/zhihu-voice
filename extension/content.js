@@ -50,9 +50,53 @@
   }
   function togglePlayback() {
     if (!active || active.state === 'loading') return;
-    if (active.state === 'playing') { provider.pause(); active.state = 'paused'; active.message = '已暂停'; }
-    else { provider.resume(); active.state = 'playing'; active.message = active.incomplete ? '可能未能完整展开，正在朗读可见正文' : '朗读中'; }
+    if (active.state === 'playing') {
+      active.state = 'paused';
+      active.message = '已暂停';
+      provider.pause();
+    } else {
+      active.state = 'playing';
+      if (active.seekPending) {
+        active.seekPending = false;
+        startPlayback(active.paragraphIndex);
+        return;
+      }
+      active.message = playbackMessage();
+      provider.resume();
+    }
     renderActive();
+  }
+  function playbackMessage(message = '朗读中') {
+    return active.incomplete ? '可能未能完整展开，正在朗读可见正文' : message;
+  }
+  function startPlayback(index) {
+    const token = ++serial;
+    active.message = playbackMessage('正在启动语音…');
+    renderActive();
+    try {
+      provider.start(active.paragraphs.slice(index), active.settings, {
+        onParagraph(offset) {
+          if (token !== serial) return;
+          active.paragraphIndex = index + offset;
+          if (active.state === 'playing') active.message = playbackMessage();
+          updateHighlight();
+          renderActive();
+        },
+        onEnd() { if (token === serial) reset('朗读完成'); },
+        onError(message) { if (token === serial) reset(message || '语音播放失败，请检查设置后重试'); }
+      });
+    } catch (_) { if (token === serial) reset('语音播放失败，请检查浏览器语音设置后重试'); }
+  }
+  function seekTo(index) {
+    if (!active?.paragraphs || !Number.isInteger(index) || index < 0 || index >= active.paragraphs.length || index === (active.paragraphIndex ?? 0)) return;
+    active.paragraphIndex = index;
+    locateCurrentParagraph();
+    if (active.state === 'paused') {
+      ++serial;
+      if (!active.seekPending) provider.stop();
+      active.seekPending = true;
+      renderActive();
+    } else startPlayback(index);
   }
   function reconcileAnswer() {
     if (!active) return false;
@@ -106,27 +150,12 @@
       try { settings = await chrome.runtime.sendMessage({ type: 'settings' }); if (!settings || settings.error) throw new Error(); } catch (_) { if (token === serial) reset('无法读取扩展设置，请重新加载扩展'); return; }
       if (token !== serial || !reconcileAnswer()) return;
       settings.rate = pageRate ?? settings.rate;
-      active.rate = Number(settings.rate) || 1;
-      active.provider = settings.provider;
       provider = settings.provider === 'tencent' ? new globalThis.ZhihuVoiceSpeech.TencentSpeechProvider() : new globalThis.ZhihuVoiceSpeech.BrowserSpeechProvider();
       active.state = 'playing';
-      active.message = result.incomplete ? '可能未能完整展开，正在朗读可见正文' : '正在启动语音…';
+      active.settings = settings;
       active.incomplete = result.incomplete;
       active.paragraphs = result.paragraphs;
-      renderActive();
-      try {
-        provider.start(result.paragraphs, settings, {
-          onParagraph(index) {
-            if (token !== serial || !active) return;
-            active.paragraphIndex = index;
-            active.message = result.incomplete ? '可能未能完整展开，正在朗读可见正文' : '朗读中';
-            updateHighlight();
-            renderActive();
-          },
-          onEnd() { if (token === serial) reset('朗读完成'); },
-          onError(message) { if (token === serial) reset(message || '语音播放失败，请检查设置后重试'); }
-        });
-      } catch (_) { if (token === serial) reset('语音播放失败，请检查浏览器语音设置后重试'); }
+      startPlayback(0);
     });
   }
   function renderFloating() {
@@ -144,11 +173,25 @@
     const rate = floating.querySelector('select');
     rate.disabled = loading;
     if (!loading) {
-      const value = String(active.rate);
+      const value = String(Number(active.settings.rate) || 1);
       if (![...rate.options].some(option => option.value === value)) rate.add(new Option(value + '×', value));
       rate.value = value;
     }
+    renderProgress();
     clampFloating();
+  }
+  function renderProgress() {
+    const progress = floating.querySelector('.zv-float-progress');
+    const count = active.paragraphs?.length ?? 0;
+    const current = (active.paragraphIndex ?? 0) + 1;
+    const position = active.progressPreview ?? current;
+    progress.max = String(Math.max(1, count));
+    if (progress.valueAsNumber !== position) progress.valueAsNumber = position;
+    progress.disabled = count <= 1;
+    progress.setAttribute('aria-valuetext', count ? `第 ${position} 段，共 ${count} 段` : '正在准备正文');
+    setText(floating.querySelector('.zv-float-progress-value'), count ? `${position} / ${count}` : '—');
+    floating.querySelector('.zv-float-prev').disabled = current <= 1;
+    floating.querySelector('.zv-float-next').disabled = current >= count;
   }
   function clampFloating() {
     if (!floating || floating.hidden) return;
@@ -180,7 +223,20 @@
     floating = document.createElement('div');
     floating.className = 'zv-floating';
     floating.style.left = '16px'; floating.style.top = Math.max(0, innerHeight - 140) + 'px';
-    floating.innerHTML = `<button type="button" class="zv-float-play"></button><div class="zv-float-panel"><div class="zv-float-panel-inner"><div class="zv-float-heading"><span class="zv-float-title">朗读控制</span><span class="zv-float-state"></span></div><label class="zv-float-rate"><span>播放倍速</span><select aria-label="当前朗读倍速"><option value="0.75">0.75×</option><option value="0.8">0.8×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option></select></label><span class="zv-float-hint" role="status"></span><button type="button" class="zv-float-locate"><span>定位朗读位置</span><span aria-hidden="true">›</span></button><button type="button" class="zv-float-settings"><span>语音设置</span><span aria-hidden="true">›</span></button></div></div><button type="button" class="zv-float-menu" aria-label="展开朗读工具" aria-expanded="false">⋯</button>`;
+    floating.innerHTML = `<button type="button" class="zv-float-play"></button>
+      <div class="zv-float-panel"><div class="zv-float-panel-inner">
+        <div class="zv-float-heading"><span class="zv-float-title">朗读控制</span><span class="zv-float-state"></span></div>
+        <div class="zv-float-progress-group">
+          <label class="zv-float-progress-heading" for="zv-float-progress"><span>段落进度</span><span class="zv-float-progress-value" aria-hidden="true"></span></label>
+          <input class="zv-float-progress" id="zv-float-progress" type="range" min="1" max="1" value="1" step="1">
+          <div class="zv-float-skip"><button type="button" class="zv-float-prev">上一段</button><button type="button" class="zv-float-next">下一段</button></div>
+        </div>
+        <label class="zv-float-rate"><span>播放倍速</span><select aria-label="当前朗读倍速"><option value="0.75">0.75×</option><option value="0.8">0.8×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option></select></label>
+        <span class="zv-float-hint" role="status"></span>
+        <button type="button" class="zv-float-locate"><span>定位朗读位置</span><span aria-hidden="true">›</span></button>
+        <button type="button" class="zv-float-settings"><span>语音设置</span><span aria-hidden="true">›</span></button>
+      </div></div>
+      <button type="button" class="zv-float-menu" aria-label="展开朗读工具" aria-expanded="false">⋯</button>`;
     document.documentElement.append(floating);
     const button = floating.querySelector('.zv-float-play');
     const menu = floating.querySelector('.zv-float-menu');
@@ -215,20 +271,36 @@
       const open = floating.classList.toggle('zv-float-open');
       menu.setAttribute('aria-expanded', String(open)); menu.setAttribute('aria-label', open ? '收起朗读工具' : '展开朗读工具');
     });
+    const progress = floating.querySelector('.zv-float-progress');
+    const clearProgressPreview = () => {
+      if (active?.progressPreview === undefined) return;
+      delete active.progressPreview;
+      renderProgress();
+    };
+    progress.addEventListener('input', () => {
+      if (!active?.paragraphs) return;
+      active.progressPreview = progress.valueAsNumber;
+      renderProgress();
+    });
+    progress.addEventListener('change', () => {
+      const index = progress.valueAsNumber - 1;
+      clearProgressPreview();
+      seekTo(index);
+    });
+    progress.addEventListener('pointerup', () => setTimeout(clearProgressPreview, 0));
+    progress.addEventListener('pointercancel', clearProgressPreview);
+    progress.addEventListener('blur', clearProgressPreview);
+    floating.querySelector('.zv-float-prev').addEventListener('click', () => seekTo((active?.paragraphIndex ?? 0) - 1));
+    floating.querySelector('.zv-float-next').addEventListener('click', () => seekTo((active?.paragraphIndex ?? 0) + 1));
     floating.querySelector('select').addEventListener('change', event => {
       if (!active || active.state === 'loading') return;
-      pageRate = active.rate = Number(event.target.value);
+      pageRate = active.settings.rate = Number(event.target.value);
       provider.setRate(pageRate);
-      floating.querySelector('.zv-float-hint').textContent = active.provider === 'tencent' ? '倍速已调整' : '浏览器语音将在下一片段使用新倍速';
+      floating.querySelector('.zv-float-hint').textContent = active.settings.provider === 'tencent' ? '倍速已调整' : '浏览器语音将在下一片段使用新倍速';
       clampFloating();
     });
     floating.querySelector('.zv-float-locate').addEventListener('click', () => {
-      if (reconcileAnswer()) updateHighlight();
-      const target = active?.highlight;
-      if (target?.isConnected && active.answer.contains(target)) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-        floating.querySelector('.zv-float-hint').textContent = '';
-      } else floating.querySelector('.zv-float-hint').textContent = '暂时无法定位朗读位置';
+      floating.querySelector('.zv-float-hint').textContent = locateCurrentParagraph() ? '' : '暂时无法定位朗读位置';
       clampFloating();
     });
     floating.querySelector('.zv-float-settings').addEventListener('click', async () => {
@@ -237,6 +309,13 @@
     });
     floating.addEventListener('click', event => event.stopPropagation());
     addEventListener('resize', clampFloating);
+  }
+  function locateCurrentParagraph() {
+    if (reconcileAnswer()) updateHighlight();
+    const target = active?.highlight;
+    if (!target?.isConnected || !active.answer.contains(target)) return false;
+    target.scrollIntoView?.({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    return true;
   }
   function updateHighlight() {
     if (!active || active.paragraphIndex === null || !active.answer.isConnected) return;

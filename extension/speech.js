@@ -37,7 +37,7 @@
     return chunks;
   }
   class BrowserSpeechProvider {
-    constructor(synth = speechSynthesis) { this.synth = synth; this.generation = 0; this.running = false; }
+    constructor(synth = speechSynthesis) { this.synth = synth; this.generation = 0; this.running = false; this.paused = false; }
     start(paragraphs, settings, callbacks) {
       if (this.running) this.stop();
       this.running = true;
@@ -72,52 +72,60 @@
       next();
     }
     setRate(rate) { if (this.settings) this.settings.rate = rate; }
-    pause() { this.synth.pause(); }
-    resume() { this.synth.resume(); }
-    stop() { this.generation++; if (this.running) { this.running = false; this.synth.cancel(); } }
+    pause() { this.paused = true; this.synth.pause(); }
+    resume() { this.paused = false; this.synth.resume(); }
+    stop() {
+      this.generation++;
+      if (this.running) { this.running = false; this.synth.cancel(); }
+      // Canceling the queue can leave the browser synthesizer paused across starts.
+      if (this.paused) this.resume();
+    }
   }
   class TencentSpeechProvider {
-    constructor({ preview = false } = {}) { this.preview = preview; this.generation = 0; this.audio = null; this.pending = null; this.url = null; this.paused = false; this.playAttempt = 0; }
+    constructor({ preview = false } = {}) { this.preview = preview; this.generation = 0; this.audio = null; this.pending = []; this.url = null; this.paused = false; this.playAttempt = 0; }
     start(paragraphs, settings, callbacks) {
       this.stop();
       this.settings = settings;
       const generation = this.generation;
       const chunks = paragraphs.flatMap((p, index) => splitText(p.text, 120).filter(text => text.trim()).map(text => ({ text, index })));
+      const pending = this.pending;
+      // A short opening can finish before the next cloud response arrives. Prepare both
+      // clips together so their handoff doesn't depend on the network.
+      let openingBuffer = !this.preview && chunks.length > 1 && chunks[0].text.length <= 40 ? 2 : 1;
       let cursor = 0;
       const fail = message => { if (generation === this.generation) { this.stop(); callbacks.onError(message); } };
       this.error = fail;
       const requestNext = () => {
-        if (generation !== this.generation || this.paused || this.pending || cursor >= chunks.length) return;
         const chunk = chunks[cursor++];
         const port = chrome.runtime.connect({ name: this.preview ? 'tencent-preview' : 'tencent-tts' });
-        const pending = this.pending = { chunk, port, result: null };
-        let received = false;
-        port.onDisconnect.addListener(() => {
-          if (!received && generation === this.generation && this.pending === pending) {
-            pending.port = null; pending.result = { error: '腾讯云连接中断，请重试' }; pump();
-          }
-        });
-        port.onMessage.addListener(result => {
-          if (received || generation !== this.generation || this.pending !== pending) return;
-          received = true;
-          pending.port = null;
-          pending.result = result;
-          port.disconnect();
+        const entry = { chunk, port, result: null };
+        pending.push(entry);
+        const settle = (result, closePort) => {
+          if (generation !== this.generation || !entry.port) return;
+          entry.port = null;
+          entry.result = result;
+          if (closePort) port.disconnect();
           pump();
-        });
+        };
+        port.onDisconnect.addListener(() => settle({ error: '腾讯云连接中断，请重试' }, false));
+        port.onMessage.addListener(result => settle(result, true));
         port.postMessage(this.preview ? { voiceType: settings.tencentVoice } : { text: chunk.text, voiceType: settings.tencentVoice });
+      };
+      const requestAhead = limit => {
+        if (generation !== this.generation || this.paused || pending.some(entry => entry.result?.error)) return;
+        while (pending.length < limit && cursor < chunks.length) requestNext();
       };
       const pump = () => {
         if (generation !== this.generation || this.paused || this.audio) return;
-        if (!this.pending) {
-          if (cursor >= chunks.length) { this.next = null; callbacks.onEnd(); return; }
-          requestNext();
-          return;
-        }
-        if (!this.pending.result) return;
-        const { chunk, result } = this.pending;
-        this.pending = null;
+        requestAhead(openingBuffer);
+        const next = pending[0];
+        if (!next) { this.next = null; callbacks.onEnd(); return; }
+        if (!next.result) return;
+        const { chunk, result } = next;
         if (result.error) { fail(result.error); return; }
+        if (openingBuffer > 1 && pending.some(entry => !entry.result)) return;
+        pending.shift();
+        openingBuffer = 1;
         try {
           const bytes = Uint8Array.from(atob(result.audio), c => c.charCodeAt(0));
           this.url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
@@ -126,8 +134,9 @@
           audio.onplaying = () => {
             if (generation !== this.generation) return;
             callbacks.onParagraph(chunk.index);
-            // At most one future chunk is sent, and only after playback starts.
-            requestNext();
+            // A short paragraph may not give the next clip enough time to synthesize.
+            // Start that request during the preceding clip when possible.
+            requestAhead(this.preview ? 1 : 2);
           };
           audio.onended = () => { if (generation !== this.generation) return; this.releaseAudio(); pump(); };
           audio.onerror = () => fail('腾讯云音频播放失败，请重试');
@@ -156,8 +165,8 @@
     }
     stop() {
       this.generation++; this.playAttempt++; this.paused = false;
-      const pending = this.pending; this.pending = null;
-      pending?.port?.disconnect();
+      const pending = this.pending; this.pending = [];
+      for (const entry of pending) entry.port?.disconnect();
       this.releaseAudio(); this.next = null; this.error = null;
     }
   }

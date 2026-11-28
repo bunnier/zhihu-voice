@@ -107,35 +107,125 @@ test('a play promise interrupted by pause does not report an error', async () =>
   assert.equal(errors, 0); p.stop();
 });
 
-test('Tencent prefetch overlaps playback, keeps one future chunk, and defers its errors', () => {
+test('Tencent prefetch overlaps playback, keeps two future chunks, and defers their errors', () => {
   const { ctx, ports, audios } = speechHarness(); const p = new ctx.ZhihuVoiceSpeech.TencentSpeechProvider();
   const highlights = [], errors = [];
-  p.start([{ text: '甲' }, { text: '乙' }, { text: '丙' }], {}, { onParagraph: i => highlights.push(i), onEnd() {}, onError: e => errors.push(e) });
+  const opening = '甲'.repeat(80);
+  p.start([opening, '乙', '丙', '丁'].map(text => ({ text })), {}, { onParagraph: i => highlights.push(i), onEnd() {}, onError: e => errors.push(e) });
   assert.equal(ports.length, 1);
   ports[0].onMessage.fire({ audio: 'YQ==' });
-  assert.equal(audios[0].plays, 1); assert.equal(ports.length, 2); assert.equal(ports[1].sent.text, '乙');
+  assert.equal(audios[0].plays, 1);
+  assert.deepEqual(ports.map(port => port.sent.text), [opening, '乙', '丙']);
+  ports[2].onMessage.fire({ error: '合成失败' }); assert.deepEqual(errors, []);
   ports[1].onMessage.fire({ audio: 'YQ==' });
-  assert.equal(ports.length, 2); assert.equal(audios.length, 1);
+  assert.equal(audios.length, 1);
   audios[0].onended();
   assert.equal(audios[1].plays, 1); assert.deepEqual(highlights, [0, 1]);
-  assert.equal(ports.length, 3); assert.equal(ports[2].sent.text, '丙');
-  ports[2].onMessage.fire({ error: '合成失败' }); assert.deepEqual(errors, []);
+  assert.equal(ports.length, 3); assert.deepEqual(errors, []);
   audios[1].onended(); assert.deepEqual(errors, ['合成失败']);
+});
+
+test('Tencent starts synthesizing a mid-answer quote before playing its short lead-in', () => {
+  const { ctx, ports, audios } = speechHarness();
+  const p = new ctx.ZhihuVoiceSpeech.TencentSpeechProvider();
+  const highlights = [];
+  const prior = '先前的正文还在播放。'.repeat(5);
+  const leadIn = '他的目测，得结合具体情节和旁白印证，才能相信啊。';
+  const quote = '【' + '引文里的叙述比上一句正文更长，需要提前准备。'.repeat(4) + '】';
+  const after = '继续朗读后面的正文。';
+  p.start([prior, leadIn, quote, after].map(text => ({ text })), {}, {
+    onParagraph: i => highlights.push(i), onEnd() {}, onError: assert.fail
+  });
+
+  assert.deepEqual(ports.map(port => port.sent.text), [prior]);
+  ports[0].onMessage.fire({ audio: 'YQ==' });
+  assert.deepEqual(highlights, [0]);
+  assert.deepEqual(ports.map(port => port.sent.text), [prior, leadIn, quote]);
+
+  ports[1].onMessage.fire({ audio: 'Yg==' });
+  audios[0].onended();
+  assert.deepEqual(highlights, [0, 1]);
+  assert.equal(ports[3].sent.text, after);
+
+  ports[2].onMessage.fire({ audio: 'Yw==' });
+  audios[1].onended();
+  assert.deepEqual(highlights, [0, 1, 2]);
+  ports[3].onMessage.fire({ audio: 'ZA==' });
+  audios[2].onended();
+  assert.deepEqual(highlights, [0, 1, 2, 3]);
+  p.stop();
+});
+
+test('Tencent buffers the next paragraph before playing a short opening', () => {
+  const { ctx, ports, audios } = speechHarness();
+  const p = new ctx.ZhihuVoiceSpeech.TencentSpeechProvider();
+  const highlights = [];
+  const first = '首先说结论，张三丰确实不如觉远。';
+  const second = '接下来是回答的第二段。'.repeat(6);
+  p.start([{ text: first }, { text: second }], {}, {
+    onParagraph: i => highlights.push(i), onEnd() {}, onError: assert.fail
+  });
+
+  assert.deepEqual(ports.map(port => port.sent.text), [first, second]);
+  ports[0].onMessage.fire({ audio: 'YQ==' });
+  assert.equal(audios.length, 0);
+  assert.deepEqual(highlights, []);
+
+  ports[1].onMessage.fire({ audio: 'Yg==' });
+  assert.deepEqual(highlights, [0]);
+  audios[0].onended();
+  assert.equal(audios[1].plays, 1);
+  assert.deepEqual(highlights, [0, 1]);
+  p.stop();
+});
+
+test('Tencent waits for the opening while paused and defers an early next-paragraph error', () => {
+  const { ctx, ports, audios } = speechHarness();
+  const p = new ctx.ZhihuVoiceSpeech.TencentSpeechProvider();
+  const highlights = [], errors = [];
+  p.start([{ text: '第一段。' }, { text: '第二段。' }, { text: '第三段。' }], {}, {
+    onParagraph: i => highlights.push(i), onEnd() {}, onError: e => errors.push(e)
+  });
+
+  p.pause();
+  ports[1].onMessage.fire({ error: '合成失败' });
+  ports[0].onMessage.fire({ audio: 'YQ==' });
+  assert.equal(audios.length, 0);
+  assert.deepEqual(errors, []);
+  p.resume();
+  assert.deepEqual(highlights, [0]);
+  assert.deepEqual(errors, []);
+  audios[0].onended();
+  assert.deepEqual(errors, ['合成失败']);
+  assert.equal(ports.length, 2);
+});
+
+test('Tencent stop cancels both opening requests', () => {
+  const { ctx, ports, audios } = speechHarness();
+  const p = new ctx.ZhihuVoiceSpeech.TencentSpeechProvider();
+  p.start([{ text: '第一段。' }, { text: '第二段。' }], {}, {
+    onParagraph: assert.fail, onEnd: assert.fail, onError: assert.fail
+  });
+
+  p.stop();
+  assert.deepEqual(ports.map(port => port.disconnected), [true, true]);
+  for (const port of ports) port.onMessage.fire({ audio: 'YQ==' });
+  assert.equal(audios.length, 0);
 });
 
 test('Tencent pause and stop bound prefetch and discard pending results', () => {
   const { ctx, ports, audios, revoked } = speechHarness(); const p = new ctx.ZhihuVoiceSpeech.TencentSpeechProvider();
   let calls = 0;
-  p.start([{ text: '甲' }, { text: '乙' }, { text: '丙' }], {}, { onParagraph() { calls++; }, onEnd() { calls++; }, onError() { calls++; } });
+  p.start([{ text: '甲'.repeat(80) }, { text: '乙' }, { text: '丙' }], {}, { onParagraph() { calls++; }, onEnd() { calls++; }, onError() { calls++; } });
   p.pause(); ports[0].onMessage.fire({ audio: 'YQ==' });
   assert.equal(audios.length, 0); assert.equal(ports.length, 1);
-  p.resume(); assert.equal(ports.length, 2); assert.equal(calls, 1);
+  p.resume(); assert.equal(ports.length, 3); assert.equal(calls, 1);
   p.pause(); ports[1].onMessage.fire({ audio: 'YQ==' });
-  assert.equal(ports.length, 2); assert.equal(audios.length, 1);
-  p.stop(); assert.equal(revoked.length, 1);
-  p.start([{ text: '新回答' }, { text: '新下一段' }], {}, { onParagraph() { calls++; }, onEnd() { calls++; }, onError() { calls++; } });
-  ports[2].onMessage.fire({ audio: 'YQ==' }); assert.equal(ports.length, 4);
-  const stale = ports[3]; p.stop(); assert.equal(stale.disconnected, true);
+  assert.equal(ports.length, 3); assert.equal(audios.length, 1);
+  p.stop(); assert.equal(revoked.length, 1); assert.equal(ports[2].disconnected, true);
+  p.start([{ text: '新回答'.repeat(20) }, { text: '新下一段' }], {}, { onParagraph() { calls++; }, onEnd() { calls++; }, onError() { calls++; } });
+  ports[3].onMessage.fire({ audio: 'YQ==' }); assert.equal(ports.length, 5);
+  const stale = ports[4]; p.stop(); assert.equal(stale.disconnected, true);
   stale.onMessage.fire({ audio: 'YQ==' }); assert.equal(audios.length, 2); assert.equal(calls, 2);
 });
 

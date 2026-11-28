@@ -303,6 +303,154 @@ test('locates the current paragraph after playback advances and the answer is re
   dom.window.close();
 });
 
+test('paragraph progress follows playback and seeks only when the range is committed', async () => {
+  const { dom, window, synth } = setup(answer('a', '<p>甲第一段。</p><p>乙第二段。</p><p>丙第三段。</p><p>丁第四段。</p>'));
+  const $ = selector => window.document.querySelector(selector);
+  const scrolls = [];
+  window.Element.prototype.scrollIntoView = function() { scrolls.push(this); };
+  try {
+    $('#a .zv-play').click(); await sleep(30);
+    const progress = $('.zv-float-progress'), previous = $('.zv-float-prev'), next = $('.zv-float-next');
+    const first = synth.utterances[0];
+    first.onstart();
+    assert.equal(progress.min, '1');
+    assert.equal(progress.max, '4');
+    assert.equal(progress.value, '1');
+    assert.equal(previous.disabled, true);
+    assert.equal(next.disabled, false);
+
+    first.onboundary({ charIndex: '甲第一段。 '.length });
+    assert.equal(progress.value, '2');
+    assert.equal(previous.disabled, false);
+    assert.equal(scrolls.length, 0);
+
+    progress.value = '4';
+    progress.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(synth.utterances.length, 1);
+    assert.equal(synth.cancels, 0);
+    assert.equal($('#a .zv-highlight').textContent, '乙第二段。');
+    first.onboundary({ charIndex: '甲第一段。 乙第二段。 '.length });
+    assert.equal($('#a .zv-highlight').textContent, '丙第三段。');
+    assert.equal(progress.value, '4');
+    progress.dispatchEvent(new window.Event('change', { bubbles: true }));
+    assert.equal(synth.utterances.length, 2);
+    assert.equal(synth.utterances[1].text, '丁第四段。');
+    assert.equal(progress.value, '4');
+    assert.equal(next.disabled, true);
+    assert.equal($('#a .zv-highlight'), scrolls.at(-1));
+    assert.equal($('#a .zv-highlight').textContent, '丁第四段。');
+
+    first.onend();
+    first.onerror({ error: 'stale' });
+    assert.equal($('.zv-floating').hidden, false);
+    previous.click();
+    const replay = synth.utterances[2];
+    assert.equal(replay.text, '丙第三段。 丁第四段。');
+    replay.onstart();
+    assert.equal(progress.value, '3');
+    replay.onboundary({ charIndex: '丙第三段。 '.length });
+    assert.equal(progress.value, '4');
+    assert.equal($('#a .zv-highlight').textContent, '丁第四段。');
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('paragraph seeking while paused waits for resume and starts at the last selection', async () => {
+  const { dom, window, synth } = setup(answer('a', '<p>甲第一段。</p><p>乙第二段。</p><p>丙第三段。</p>'));
+  const $ = selector => window.document.querySelector(selector);
+  window.Element.prototype.scrollIntoView = function() {};
+  try {
+    $('#a .zv-play').click(); await sleep(30);
+    const playback = $('.zv-float-play'), progress = $('.zv-float-progress'), next = $('.zv-float-next');
+    const first = synth.utterances[0];
+    first.onstart();
+    playback.click();
+    assert.equal(synth.paused, true);
+
+    next.click();
+    assert.equal(progress.value, '2');
+    next.click();
+    assert.equal(progress.value, '3');
+    assert.equal(next.disabled, true);
+    assert.equal(synth.utterances.length, 1);
+    assert.equal(synth.cancels, 1);
+    first.onboundary({ charIndex: '甲第一段。 '.length });
+    first.onend();
+    assert.equal($('#a .zv-highlight').textContent, '丙第三段。');
+    assert.match(playback.getAttribute('aria-label'), /继续/);
+
+    playback.click();
+    assert.equal(synth.paused, false);
+    assert.equal(synth.utterances.length, 2);
+    const resumed = synth.utterances[1];
+    assert.equal(resumed.text, '丙第三段。');
+    resumed.onstart();
+    resumed.onend();
+    assert.equal($('.zv-floating').hidden, true);
+    assert.equal($('#a .zv-highlight'), null);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('Tencent paragraph jumps cancel old synthesis and defer paused requests until resume', async () => {
+  const texts = ['甲'.repeat(45) + '。', '乙第二段。', '丙'.repeat(45) + '。', '丁第四段。'];
+  const { dom, window } = setup(answer('a', texts.map(text => `<p>${text}</p>`).join('')));
+  const $ = selector => window.document.querySelector(selector);
+  const ports = [];
+  let audioCount = 0;
+  window.Element.prototype.scrollIntoView = function() {};
+  window.URL.createObjectURL = () => 'blob:test';
+  window.URL.revokeObjectURL = () => {};
+  window.Audio = class {
+    constructor() { audioCount++; }
+    play() { this.onplaying(); return Promise.resolve(); }
+    pause() {}
+    removeAttribute() {}
+    load() {}
+  };
+  window.chrome.runtime.sendMessage = async () => ({ provider: 'tencent', rate: 1, tencentVoice: 101001 });
+  window.chrome.runtime.connect = () => {
+    const port = {
+      onMessage: { addListener(listener) { port.respond = listener; } },
+      onDisconnect: { addListener(listener) { port.onClose = listener; } },
+      postMessage({ text }) { this.text = text; },
+      disconnect() { this.disconnected = true; this.onClose(); }
+    };
+    ports.push(port);
+    return port;
+  };
+  try {
+    $('#a .zv-play').click(); await sleep(30);
+    const playback = $('.zv-float-play'), progress = $('.zv-float-progress');
+    ports[0].respond({ audio: 'YQ==' });
+    assert.deepEqual(ports.map(port => port.text), texts.slice(0, 3));
+
+    progress.value = '3';
+    progress.dispatchEvent(new window.Event('change', { bubbles: true }));
+    assert.equal(ports[1].disconnected, true);
+    assert.equal(ports[2].disconnected, true);
+    assert.equal(ports[3].text, texts[2]);
+
+    playback.click();
+    $('.zv-float-next').click();
+    assert.equal(ports[3].disconnected, true);
+    assert.equal(progress.value, '4');
+    assert.equal(ports.length, 4);
+    for (const port of ports.slice(1)) port.respond({ audio: 'YQ==' });
+    assert.equal(audioCount, 1);
+
+    playback.click();
+    assert.deepEqual(ports.map(port => port.text), [...texts.slice(0, 3), ...texts.slice(2)]);
+    ports[4].respond({ audio: 'YQ==' });
+    assert.equal(audioCount, 2);
+    assert.equal($('#a .zv-highlight').textContent, texts[3]);
+  } finally {
+    dom.window.close();
+  }
+});
+
 test('floating drag does not toggle, stays in viewport, and menu and rate follow playback', async () => {
   const { dom, window, synth } = setup(answer('a', '<p>' + '甲'.repeat(250) + '</p>'));
   const $ = s => window.document.querySelector(s);

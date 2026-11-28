@@ -27,6 +27,15 @@
 .zv-float-title { font-weight: 600; }
 .zv-float-state { display: inline-flex; align-items: center; gap: 5px; color: #8590a6; font-size: 12px; white-space: nowrap; }
 .zv-float-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #056de8; }
+.zv-float-progress-group { display: grid; gap: 5px; margin-bottom: 14px; }
+.zv-float-progress-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; color: #444; font-size: 13px; }
+.zv-float-progress-value { color: #64748b; font-variant-numeric: tabular-nums; }
+.zv-float-progress { box-sizing: border-box; width: 100%; min-width: 0; height: 24px; margin: 0; accent-color: #056de8; cursor: pointer; }
+.zv-float-progress:disabled { opacity: .55; cursor: default; }
+.zv-float-skip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.zv-float-skip button { min-height: 32px; padding: 3px 6px; border: 1px solid #d3dbe6; border-radius: 6px; background: #fff; color: #175199; cursor: pointer; font-size: 13px; }
+.zv-float-skip button:hover:enabled { border-color: #056de8; background: #f4f8ff; color: #056de8; }
+.zv-float-skip button:disabled { border-color: #e7e9ee; background: #f9fafb; color: #8590a6; cursor: default; }
 .zv-float-rate { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #444; font-size: 13px; }
 .zv-float-rate select { width: 91px; height: 34px; padding: 0 8px; border: 1px solid #d3dbe6; border-radius: 6px; background: #fff; color: #1a1a1a; cursor: pointer; }
 .zv-float-rate select:hover { border-color: #056de8; }
@@ -36,4 +45,4 @@
 .zv-float-locate, .zv-float-settings { display: flex; align-items: center; justify-content: space-between; width: 100%; margin-top: 14px; padding: 12px 0 0; border: 0; border-top: 1px solid #f0f2f5; background: transparent; color: #175199; text-align: left; cursor: pointer; font-size: 13px !important; }
 .zv-float-locate span:last-child, .zv-float-settings span:last-child { color: #8590a6; font-size: 20px; line-height: 1; }
 .zv-float-locate:hover, .zv-float-locate:hover span:last-child, .zv-float-settings:hover, .zv-float-settings:hover span:last-child { color: #056de8; }
-.zv-floating button:focus-visible, .zv-floating select:focus-visible { outline: 2px solid #056de8; outline-offset: 2px; }
+.zv-floating button:focus-visible, .zv-floating select:focus-visible, .zv-float-progress:focus-visible { outline: 2px solid #056de8; outline-offset: 2px; }
