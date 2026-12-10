@@ -8,8 +8,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function answer(id, content, extra = '') {
   return `<div class="ContentItem AnswerItem" id="${id}"><div class="RichContent"><span class="RichText ztext">${content}</span>${extra}<div class="ContentItem-actions"><span><button aria-label="赞同">赞同</button><button aria-label="反对">反对</button></span><button>评论</button></div></div></div>`;
 }
-function setup(html) {
-  const dom = new JSDOM(html, { url: 'https://www.zhihu.com/question/1', runScripts: 'outside-only' });
+function setup(html, url = 'https://www.zhihu.com/question/1') {
+  const dom = new JSDOM(html, { url, runScripts: 'outside-only' });
   const { window } = dom;
   const synth = { utterances: [], paused: false, cancels: 0, speak(u) { this.utterances.push(u); }, cancel() { this.cancels++; }, pause() { this.paused = true; }, resume() { this.paused = false; }, getVoices() { return [{ lang: 'zh-CN', voiceURI: 'zh' }]; } };
   window.speechSynthesis = synth;
@@ -206,6 +206,27 @@ test('browser joins short paragraphs, bounds long utterances and highlights boun
   dom.window.close();
 });
 
+
+test('registers content scripts for standalone column articles', () => {
+  const scripts = JSON.parse(source('manifest.json')).content_scripts;
+  assert.ok(scripts.some(entry => entry.js.includes('content.js') && entry.matches.includes('https://zhuanlan.zhihu.com/p/*')));
+});
+
+test('plays the standalone post body from its sticky vote bar', async t => {
+  const { dom, window, synth } = setup(`<article class="Post-Main Post-NormalMain">
+    <header><div class="RichText">Author bio</div></header>
+    <div class="Post-RichTextContainer"><span id="content"><div class="RichText ztext Post-RichText"><p>Article text</p></div></span></div>
+    <div class="Sticky RichContent-actions"><div class="ContentItem-actions"><span><button aria-label="反对"></button></span></div></div>
+  </article>`, 'https://zhuanlan.zhihu.com/p/2098079610273521895');
+  t.after(() => dom.window.close());
+  const actions = window.document.querySelector('.ContentItem-actions');
+  assert.equal(actions.children[1]?.className, 'zv-controls');
+  actions.querySelector('.zv-play').click();
+  await sleep(30);
+  assert.equal(synth.utterances.at(-1).text, 'Article text');
+  synth.utterances.at(-1).onstart();
+  assert.equal(window.document.querySelector('.zv-highlight'), window.document.querySelector('.Post-RichText p'));
+});
 
 test('article cards expand and read their own full body while adjacent answers stay independent', async () => {
   const article = answer('article', '<p>文章预览</p>', '<button class="expand">阅读全文</button>')

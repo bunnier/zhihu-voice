@@ -2,14 +2,15 @@
   "manifest_version": 3,
   "name": "知乎回答朗读",
   "version": "0.1.0",
-  "description": "在知乎回答和推荐文章旁朗读正文，支持逐段高亮。",
+  "description": "在知乎回答、推荐流文章和专栏文章旁朗读正文，支持逐段高亮。",
   "permissions": [
     "storage"
   ],
   "content_scripts": [
     {
       "matches": [
-        "https://www.zhihu.com/*"
+        "https://www.zhihu.com/*",
+        "https://zhuanlan.zhihu.com/p/*"
       ],
       "js": [
         "extract.js",

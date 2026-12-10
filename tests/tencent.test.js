@@ -71,8 +71,14 @@ test('background restricts storage, only shares nonsecret settings, and sends si
   const sender = { id: 'extension-id', url: 'https://www.zhihu.com/question/1' };
   let shared; onMessage.fire({ type: 'settings' }, sender, x => { shared = x; }); await tick();
   assert.equal(calls[0].accessLevel, 'TRUSTED_CONTEXTS'); assert.equal(shared.provider, 'tencent'); assert.equal(shared.secretId, undefined); assert.equal(shared.secretKey, undefined);
+  const columnSender = { id: 'extension-id', url: 'https://zhuanlan.zhihu.com/p/2098079610273521895' };
+  let columnSettings;
+  onMessage.fire({ type: 'settings' }, columnSender, result => { columnSettings = result; });
+  await tick();
+  assert.deepEqual(columnSettings, shared);
+  onMessage.fire({ type: 'settings' }, { ...columnSender, url: 'https://zhuanlan.zhihu.com/write' }, () => assert.fail('Unexpected settings response'));
   let unauthorized; onMessage.fire({ type: 'settings' }, { id: 'extension-id', url: 'https://example.com/' }, x => { unauthorized = x; }); await tick(); assert.equal(unauthorized, undefined);
-  const port = { name: 'tencent-tts', sender, onMessage: event(), onDisconnect: event(), postMessage: x => { port.result = x; }, disconnect() {} };
+  const port = { name: 'tencent-tts', sender: columnSender, onMessage: event(), onDisconnect: event(), postMessage: x => { port.result = x; }, disconnect() {} };
   onConnect.fire(port); port.onMessage.fire({ text: '短文本', voiceType: 101001 });
   for (let i = 0; i < 20 && !port.result; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(port.result.audio, 'YQ=='); assert.equal(fetchRequest.url, 'https://tts.tencentcloudapi.com/');

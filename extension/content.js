@@ -1,7 +1,6 @@
 (() => {
-  const { extract, expandButton } = globalThis.ZhihuVoiceExtract;
+  const { ITEM, extract, expandButton } = globalThis.ZhihuVoiceExtract;
   let provider = new globalThis.ZhihuVoiceSpeech.BrowserSpeechProvider();
-  const ANSWER = `.AnswerItem, .ArticleItem, [data-zop*='"type":"answer"'], [data-zop*='"type":"article"']`;
   let active = null;
   let serial = 0;
   let locationHref = location.href;
@@ -20,7 +19,7 @@
     return active && (answer === active.answer || (active.key && answerKey(answer) === active.key));
   }
   function controlsFor(answer) {
-    return [...answer.querySelectorAll('.zv-controls')].filter(c => c.closest(ANSWER) === answer);
+    return [...answer.querySelectorAll('.zv-controls')].filter(c => c.closest(ITEM) === answer);
   }
   function setText(element, value) { if (element.textContent !== value) element.textContent = value; }
   function renderControls(controls, state, message = '') {
@@ -101,7 +100,7 @@
   function reconcileAnswer() {
     if (!active) return false;
     if (!active.answer.isConnected && active.key) {
-      const replacement = [...document.querySelectorAll(ANSWER)].find(answer => answerKey(answer) === active.key);
+      const replacement = [...document.querySelectorAll(ITEM)].find(answer => answerKey(answer) === active.key);
       if (replacement) active.answer = replacement;
     }
     return active.answer.isConnected;
@@ -337,9 +336,9 @@
   function scan() {
     scheduled = false;
     if (location.href !== locationHref) { locationHref = location.href; reset(); }
-    document.querySelectorAll(ANSWER).forEach(answer => {
+    document.querySelectorAll(ITEM).forEach(answer => {
       answer.querySelectorAll('.ContentItem-actions').forEach(actions => {
-        if (actions.closest(ANSWER) !== answer || actions.querySelector('.zv-controls')) return;
+        if (actions.closest(ITEM) !== answer || actions.querySelector('.zv-controls')) return;
         createControls(answer, actions);
       });
     });

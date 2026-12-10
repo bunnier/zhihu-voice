@@ -4,7 +4,12 @@ importScripts('tencent.js');
 const restricted = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 const defaults = { provider: 'browser', rate: 1, voiceURI: '', tencentVoice: 101001, secretId: '', secretKey: '' };
 const allowed = sender => {
-  try { return sender.id === chrome.runtime.id && new URL(sender.url).origin === 'https://www.zhihu.com'; } catch (_) { return false; }
+  if (sender?.id !== chrome.runtime.id) return false;
+  try {
+    const { origin, pathname } = new URL(sender.url);
+    return origin === 'https://www.zhihu.com' ||
+      (origin === 'https://zhuanlan.zhihu.com' && pathname.startsWith('/p/'));
+  } catch (_) { return false; }
 };
 const previewAllowed = sender => sender?.id === chrome.runtime.id && sender.url === chrome.runtime.getURL('options.html');
 const previewText = '你好，这是一段语音试听。请选择适合你的声音和播放速度。';
